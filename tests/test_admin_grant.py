@@ -14,7 +14,7 @@ async def _collect(gen):
     return [item async for item in gen]
 
 
-def _bot(tmp_path, admins=("qq_official:admin-1",)):
+def _bot(tmp_path, admins=("qq_official:admin-1",), supers=None):
     main = import_main()
     bot = main.StickerPlugin.__new__(main.StickerPlugin)
     bot.data_dir = tmp_path / "stickers"
@@ -23,7 +23,11 @@ def _bot(tmp_path, admins=("qq_official:admin-1",)):
     bot.alias_path = bot.data_dir / "keyword_groups.json"
     bot.blocked_path = bot.data_dir / "blocked_keywords.json"
     bot.backup_root = tmp_path / "sticker_backups"
-    bot.config = {"admin_users": list(admins)}
+    # 默认把同一批人设为超级管理员，保持这些用例原本的授权意图
+    bot.config = {
+        "admin_users": list(admins),
+        "super_admins": list(supers) if supers is not None else list(admins),
+    }
     bot.index = {}
     bot.alias_groups = {}
     bot.alias_map = {}
@@ -165,5 +169,5 @@ def test_admin_list_masks_ids(tmp_path):
     main, bot = _bot(tmp_path)
     event = _Event()
     out = asyncio.run(_collect(bot._handle_admin_list(event)))
-    assert any("管理员（1）" in m for m in out), out
+    assert any("管理员（1" in m for m in out), out
     assert not any("qq_official:admin-1" in m for m in out), "列表必须脱敏"

@@ -181,7 +181,7 @@ def test_admin_save_failure_does_not_take_effect(tmp_path):
         def save_config(self):
             raise OSError("磁盘满")
 
-    bot.config = _Cfg(admin_users=["qq_official:admin-1"])
+    bot.config = _Cfg(admin_users=["qq_official:admin-1"], super_admins=["qq_official:admin-1"])
     event = _Event("授予管理员NEWUSER123456")
 
     out = asyncio.run(_collect(bot._handle_grant_admin(event, event.message_str)))

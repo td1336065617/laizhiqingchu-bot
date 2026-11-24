@@ -155,9 +155,9 @@ MENU_TEXT = "\n".join(
         "• 绑定{关键词A}到{关键词B} ─ 两个关键词共用一个图池（图片并集，磁盘不动）",
         "• 解绑{关键词} ─ 从图池里摘掉它，其它成员照旧",
         "• 别名{关键词} ─ 查看图池成员（不填参数则看全部）",
-        "• 授予管理员 ─ @某人 后发本条，或 授予管理员{ID}",
-        "• 撤销管理员 ─ @某人 后发本条，或 撤销管理员{ID}",
-        "• 管理员列表 ─ 查看管理员（ID 已脱敏）",
+        "• 授予管理员 ─ 仅超级管理员可用；@某人 后发本条，或 授予管理员{ID}",
+        "• 撤销管理员 ─ 仅超级管理员可用；@某人 后发本条，或 撤销管理员{ID}",
+        "• 管理员列表 ─ 查看管理员（🦸 超级 / 👤 普通，ID 已脱敏）",
         "• 权重{0~99} ─ 回复一张图，设置它出现的权重（0 = 永不发送）",
         "• 权重列表{关键词} ─ 查看非默认权重的图片",
         "• 权重重置{关键词} ─ 全部恢复默认权重 1",
@@ -264,6 +264,7 @@ class StickerPlugin(Star):
         self._store = None
         # 顺序要紧：先读 JSON（迁移源），再决定用 SQLite 还是继续纯 JSON
         self._load_index()
+        self._migrate_admin_entries()
         # 别名组：{主词: [别名...]}（旁挂文件，不进 index.json）
         self.alias_path = self.data_dir / "keyword_groups.json"
         self.alias_groups: dict = {}
@@ -1264,9 +1265,8 @@ class StickerPlugin(Star):
             {
                 "status": "success",
                 "data": {
-                    "admin_users": [
-                        str(a) for a in (self.config.get("admin_users", []) or [])
-                    ],
+                    "admin_users": self._stored_admins(),   # 仅普通管理员（超管单独列出）
+                    "super_admins": self._super_admins(),
                     "max_storage_mb": self._max_storage_mb(),
                     "max_image_mb": self._max_image_mb(),
                     "backup_keep": self._backup_keep(),
@@ -1392,15 +1392,17 @@ class StickerPlugin(Star):
             raise
 
     def _apply_config_payload_inner(self, payload: dict, updated: dict) -> dict:
+        if "super_admins" in payload:
+            supers = payload["super_admins"]
+            if not isinstance(supers, list):
+                raise ValueError("super_admins 必须是列表")
+            self.config["super_admins"] = self._normalize_admin_list(supers)
+            updated["super_admins"] = self.config["super_admins"]
         if "admin_users" in payload:
             admins = payload["admin_users"]
             if not isinstance(admins, list):
                 raise ValueError("admin_users 必须是列表")
-            normalized: list = []
-            for item in admins:
-                text = str(item).strip()
-                if text and text not in normalized:
-                    normalized.append(text)
+            normalized = self._normalize_admin_list(admins)
             self.config["admin_users"] = normalized
             updated["admin_users"] = normalized
         if "max_storage_mb" in payload:
@@ -2480,12 +2482,99 @@ class StickerPlugin(Star):
         yield event.plain_result(f"已重置 {total} 张图片的权重为 1")
 
     # ---------------- 管理员授予 ----------------
+    @staticmethod
+    def _normalize_admin_entry(entry) -> str:
+        """把一个管理员条目归一化：剥 <@…> / [CQ:at,…] 包装、去空白。
+
+        官方通道 @ 人不产生 At 组件，正文里留的是字面量 <@ID>；早期实现把原文
+        又当第二个目标塞进配置，导致同一个人存两条（ID 与 <@ID>）。
+        """
+        text = str(entry or "").strip()
+        if not text:
+            return ""
+        # 不依赖 ID 长度：短 ID、带 name 的 CQ 码都要能剥干净（审计 G1）
+        text = re.sub(r"<@!?([^<>\s]+)>", r"\1", text)
+        text = re.sub(r"\[CQ:at[^\]]*?qq=([^,\]]+)[^\]]*\]", r"\1", text)
+        text = text.replace("<", "").replace(">", "").strip()
+        if ":" in text:
+            platform, _, user = text.partition(":")
+            platform, user = platform.strip(), user.strip()
+            return f"{platform}:{user}" if platform and user else (platform or user)
+        return text
+
+    def _normalize_admin_list(self, items) -> list:
+        """归一化并去重（同一个人只保留一条）。"""
+        if isinstance(items, str):
+            items = [items]            # 误传字符串时不能被逐字符拆开
+        elif not isinstance(items, (list, tuple, set)):
+            items = []
+        out: list = []
+        for item in items or []:
+            text = self._normalize_admin_entry(item)
+            if not text:
+                continue
+            if any(x == text for x in out):
+                continue
+            out.append(text)
+        return out
+
+    def _super_admins(self) -> list:
+        return self._normalize_admin_list(self.config.get("super_admins", []) or [])
+
+    def _is_super_admin(self, event) -> bool:
+        """调用者是否超级管理员（只在 WebUI 配置，聊天指令不能改）。"""
+        sender = str(event.get_sender_id() or "")
+        platform_id = str(event.get_platform_id() or "")
+        for entry in self._super_admins():
+            try:
+                if platform_compat.admin_entry_matches(entry, platform_id, sender):
+                    return True
+            except Exception:
+                if entry == sender:
+                    return True
+        return False
+
+    def _migrate_admin_entries(self) -> None:
+        """启动时归一化管理员表：早期实现会把同一个人存成 ID 与 <@ID> 两条。"""
+        try:
+            raw_admins = list(self.config.get("admin_users", []) or [])
+            raw_supers = list(self.config.get("super_admins", []) or [])
+        except Exception:
+            return
+        admins = self._normalize_admin_list(raw_admins)
+        supers = self._normalize_admin_list(raw_supers)
+        if admins == raw_admins and supers == raw_supers:
+            return
+        removed = len(raw_admins) - len(admins)
+        self.config["admin_users"] = admins
+        self.config["super_admins"] = supers
+        try:
+            self.config.save_config()
+            logger.warning(
+                "管理员表已归一化：合并/清理 %d 条重复或带 <@…> 包装的条目（当前 %d 位管理员 / %d 位超级管理员）",
+                removed, len(admins), len(supers),
+            )
+        except Exception as exc:
+            logger.error("归一化管理员表保存失败: %s", exc)
+
+    def _stored_admins(self) -> list:
+        """落盘用的纯 admin_users（不含超级管理员）。
+
+        合并表只能用于权限判定：写回合并表会把超级管理员固化成普通管理员，
+        撤掉 super 之后他仍保有管理员权限（审计 S1）。
+        """
+        raw = self.config.get("admin_users", []) or []
+        if not isinstance(raw, list):
+            raw = [raw]
+        return self._normalize_admin_list(raw)
+
     def _admin_entries(self) -> list:
-        return [
-            str(a).strip()
-            for a in (self.config.get("admin_users", []) or [])
-            if str(a).strip()
-        ]
+        """权限判定用：普通管理员 + 超级管理员（不用于落盘）。"""
+        entries = self._stored_admins()
+        for extra in self._super_admins():
+            if extra not in entries:
+                entries.append(extra)      # 超级管理员天然也是管理员
+        return entries
 
     def _extract_admin_targets(self, event) -> list:
         """三路兜底取目标 ID：消息链 At → 正文 <@id> → 引用消息发送者。
@@ -2568,10 +2657,12 @@ class StickerPlugin(Star):
         return f"{text[:4]}…{text[-4:]}"
 
     async def _handle_grant_admin(self, event: AstrMessageEvent, message_str: str):
-        admins = self._admin_entries()
+        # 判定用合并表（超管也算管理员），写入用纯表（不把超管写进 admin_users）
+        admins = self._stored_admins()
+        known = self._admin_entries()
         actor = str(event.get_sender_id() or "")
-        if not admins:
-            # 决策 A：首个管理员只能来自 WebUI，避免"谁先说谁是管理员"
+        if not known:
+            # 决策 A：首个管理员只能来自 WebUI，避免"谁先说谁是管理员"（超管也算）
             yield event.plain_result(
                 "当前还没有管理员：请先在 AstrBot WebUI 的「表情包管理」页配置管理员，"
                 "之后才能用本指令授予他人"
@@ -2582,12 +2673,21 @@ class StickerPlugin(Star):
             yield event.plain_result("此指令仅限管理员")
             self._audit_admin("grant", actor, "-", "denied")
             return
+        if not self._is_super_admin(event):
+            # 分级：授予会扩散权限，只允许 WebUI 指定的超级管理员操作
+            yield event.plain_result(
+                "只有超级管理员可以授予管理员（超级管理员在 WebUI「表情包管理」页设置）"
+            )
+            self._audit_admin("grant", actor, "-", "not-super")
+            return
 
         raw = message_str[len("授予管理员") :].strip()
         targets = self._extract_admin_targets(event)
         if raw:
             targets.append(raw)
-        targets = [t for t in dict.fromkeys(targets) if t not in ADMIN_ID_PLACEHOLDERS]
+        # 原文里可能还带 <@ID> / [CQ:at,…]：先归一化再去重，否则同一个人会存两条
+        targets = self._normalize_admin_list(targets)
+        targets = [t for t in targets if t not in ADMIN_ID_PLACEHOLDERS]
         if not targets:
             yield event.plain_result(
                 "用法：@某人 后发「授予管理员」，或直接发「授予管理员{ID}」"
@@ -2601,7 +2701,7 @@ class StickerPlugin(Star):
             entry = platform_compat.scoped_key(platform_id, target)
             if any(
                 platform_compat.admin_entry_matches(existing, platform_id, target)
-                for existing in entries
+                for existing in known          # 合并表：超管也算"已经是管理员"
             ):
                 existed.append(target)
                 continue
@@ -2622,9 +2722,10 @@ class StickerPlugin(Star):
         yield event.plain_result("；".join(parts) or "没有变化")
 
     async def _handle_revoke_admin(self, event: AstrMessageEvent, message_str: str):
-        admins = self._admin_entries()
+        admins = self._stored_admins()
+        known = self._admin_entries()
         actor = str(event.get_sender_id() or "")
-        if not admins:
+        if not known:
             yield event.plain_result(
                 "当前还没有管理员：请先在 AstrBot WebUI 的「表情包管理」页配置管理员"
             )
@@ -2633,12 +2734,20 @@ class StickerPlugin(Star):
             yield event.plain_result("此指令仅限管理员")
             self._audit_admin("revoke", actor, "-", "denied")
             return
+        if not self._is_super_admin(event):
+            yield event.plain_result(
+                "只有超级管理员可以撤销管理员（超级管理员在 WebUI「表情包管理」页设置）"
+            )
+            self._audit_admin("revoke", actor, "-", "not-super")
+            return
 
         raw = message_str[len("撤销管理员") :].strip()
         targets = self._extract_admin_targets(event)
         if raw:
             targets.append(raw)
-        targets = [t for t in dict.fromkeys(targets) if t not in ADMIN_ID_PLACEHOLDERS]
+        # 与授予对称：先归一化（剥 <@ID> 包装）再去重，否则带包装的目标永远匹配不上
+        targets = self._normalize_admin_list(targets)
+        targets = [t for t in targets if t not in ADMIN_ID_PLACEHOLDERS]
         if not targets:
             yield event.plain_result(
                 "用法：@某人 后发「撤销管理员」，或直接发「撤销管理员{ID}」"
@@ -2671,7 +2780,21 @@ class StickerPlugin(Star):
             logger.error("保存管理员失败: %s", exc)
             yield event.plain_result(f"保存失败：{exc}")
             return
-        yield event.plain_result(f"已撤销 {len(removed)} 人管理员权限")
+        # 文案要与实效一致：他可能仍是超级管理员（super_admins 只能 WebUI 改）
+        still_super = [
+            t for t in removed
+            if any(
+                platform_compat.admin_entry_matches(entry, platform_id, t)
+                for entry in self._super_admins()
+            )
+        ]
+        msg = f"已撤销 {len(removed)} 人管理员权限"
+        if still_super:
+            msg += (
+                "；但 " + "、".join(self._mask_id(x) for x in still_super)
+                + " 仍是超级管理员（超级管理员只能在 WebUI 移除）"
+            )
+        yield event.plain_result(msg)
 
     async def _handle_admin_list(self, event: AstrMessageEvent):
         if not self._is_admin(event):
@@ -2683,13 +2806,15 @@ class StickerPlugin(Star):
                 "当前还没有管理员：请先在 AstrBot WebUI 的「表情包管理」页配置"
             )
             return
-        lines = [f"管理员（{len(admins)}）："]
+        supers = set(self._super_admins())
+        lines = [f"管理员（{len(admins)}，🦸 = 超级管理员）："]
         for entry in admins:
+            mark = "🦸" if entry in supers else "👤"
             if ":" in entry:
                 pid, uid = entry.split(":", 1)
-                lines.append(f"- {self._mask_id(uid)}（平台 {pid}）")
+                lines.append(f"{mark} {self._mask_id(uid)}（平台 {pid}）")
             else:
-                lines.append(f"- {self._mask_id(entry)}（全平台）")
+                lines.append(f"{mark} {self._mask_id(entry)}（全平台）")
         yield event.plain_result("\n".join(lines))
 
     # ---------------- 维护：MD5 回填 ----------------
@@ -3445,11 +3570,7 @@ class StickerPlugin(Star):
         return rest, 1
 
     def _is_admin(self, event: AstrMessageEvent) -> bool:
-        admins = [
-            str(a).strip()
-            for a in (self.config.get("admin_users", []) or [])
-            if str(a).strip()
-        ]
+        admins = self._admin_entries()   # 已归一化，且包含超级管理员
         sender_id = str(event.get_sender_id() or "")
         platform_id = str(event.get_platform_id() or "")
         is_admin = any(

@@ -284,6 +284,19 @@
     <input type="text" id="adminInput" placeholder="输入管理员 QQ号 / openid">
     <button id="btnAddAdmin">添加</button>
   </div>
+  <div class="muted" style="margin-top:14px; margin-bottom:6px">
+    🦸 超级管理员：只有他们能在聊天里「授予 / 撤销管理员」（留空 = 聊天侧禁用这两条指令）
+  </div>
+  <div class="row" style="margin-bottom:8px">
+    <input type="text" id="superInput" placeholder="超级管理员 QQ号 / openid / platform:id">
+    <button id="btnAddSuper">添加超级管理员</button>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>超级管理员 ID</th><th>操作</th></tr></thead>
+      <tbody id="superBody"></tbody>
+    </table>
+  </div>
   <div class="table-wrap">
   <table>
     <thead><tr><th>管理员 ID</th><th>操作</th></tr></thead>
@@ -387,6 +400,7 @@
   const adminBody = document.getElementById('adminBody');
   const backupBody = document.getElementById('backupBody');
   let adminUsers = [];
+  let superUsers = [];
   let maxStorageMb = 200;
   let clearArmed = false;
   let clearTimer = null;
@@ -519,6 +533,59 @@
     }
   }
 
+  function renderSupers() {
+    const body = document.getElementById('superBody');
+    if (!body) return;
+    body.innerHTML = '';
+    if (!superUsers.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 2;
+      td.className = 'muted';
+      td.textContent = '还没有超级管理员：聊天里的授予/撤销会被拒绝';
+      tr.appendChild(td);
+      body.appendChild(tr);
+      return;
+    }
+    superUsers.forEach((item) => {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.textContent = item;
+      const act = document.createElement('td');
+      const btn = document.createElement('button');
+      btn.className = 'danger';
+      btn.textContent = '移除';
+      btn.onclick = async () => {
+        superUsers = superUsers.filter((x) => x !== item);
+        renderSupers();
+        await saveSupers();
+      };
+      act.appendChild(btn);
+      tr.appendChild(td);
+      tr.appendChild(act);
+      body.appendChild(tr);
+    });
+  }
+
+  async function saveSupers() {
+    try {
+      await A.apiPost('config', { super_admins: superUsers });
+      show('超级管理员已保存');
+    } catch (e) {
+      show('保存失败：' + (e && e.message ? e.message : e), true);
+    }
+  }
+
+  async function addSuper() {
+    const input = document.getElementById('superInput');
+    const value = input.value.trim();
+    if (!value) return;
+    if (!superUsers.includes(value)) superUsers.push(value);
+    input.value = '';
+    renderSupers();
+    await saveSupers();
+  }
+
   async function addAdmin() {
     const input = document.getElementById('adminInput');
     const value = input.value.trim();
@@ -528,7 +595,7 @@
     renderAdmins();
     try {
       const mb = Number(document.getElementById('mbInput').value) || maxStorageMb;
-      await A.apiPost('config', { admin_users: adminUsers, max_storage_mb: mb });
+      await A.apiPost('config', { admin_users: adminUsers, super_admins: superUsers, max_storage_mb: mb });
       show('管理员已添加并保存');
     } catch (e) {
       show('保存失败：' + (e && e.message ? e.message : e), true);
@@ -539,6 +606,8 @@
     try {
       const r = await A.apiGet('config');
       adminUsers = (r && Array.isArray(r.admin_users) ? r.admin_users : []).slice();
+      superUsers = (r && Array.isArray(r.super_admins) ? r.super_admins : []).slice();
+      renderSupers();
       maxStorageMb = (r && r.max_storage_mb) || 200;
       document.getElementById('mbInput').value = maxStorageMb;
       document.getElementById('backupKeepInput').value = (r && r.backup_keep) || 2;
@@ -797,6 +866,10 @@
   }
 
   document.getElementById('btnAddAdmin').onclick = addAdmin;
+  document.getElementById('btnAddSuper').onclick = addSuper;
+  document.getElementById('superInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') addSuper();
+  });
   document.getElementById('adminInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') addAdmin();
   });
