@@ -181,6 +181,36 @@
   }
   #result.error::before { content: "⚠️"; }
   @keyframes toast-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  .toast-close, .booking-close {
+    position: absolute; top: 8px; right: 8px;
+    width: 22px; height: 22px; padding: 0; line-height: 18px;
+    font-size: 12px; border-radius: 6px;
+    color: var(--fg-3); background: transparent; border: 1px solid transparent;
+    box-shadow: none; transform: none;
+  }
+  #result { padding-right: 44px; }
+  .toast-close:hover { color: var(--fg-1); background: rgba(0,0,0,.05); border-color: var(--line-strong); }
+
+  /* 内嵌报告区：多行结果不遮挡界面，可关闭与复制 */
+  #report {
+    margin-top: 14px; border: 1px solid var(--line);
+    border-radius: var(--r-md); background: var(--surface-2); overflow: hidden;
+  }
+  #report .report-head {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 12px; border-bottom: 1px solid var(--line);
+    background: #fff;
+  }
+  #report .report-head span { font-size: 13px; font-weight: 700; margin-right: auto; }
+  #report .report-head button { padding: 4px 10px; font-size: 12.5px; border-radius: var(--r-sm); box-shadow: none; }
+  #reportBody {
+    margin: 0; padding: 12px 14px; max-height: 260px; overflow: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px; line-height: 1.7; white-space: pre-wrap; word-break: break-all;
+    color: var(--fg-2); background: transparent;
+  }
+  #report.error { border-color: rgba(209, 58, 99, .32); }
+  #report.error .report-head span { color: var(--err); }
 
   /* 用量条 */
   .usage-track {
@@ -234,7 +264,10 @@
   <span class="pill">来只清楚 · 图库 / 备份 / 维护</span>
 </div>
 
-<div id="result"></div>
+<div id="result" aria-live="polite">
+  <span id="resultText"></span>
+  <button id="resultClose" class="toast-close" aria-label="关闭">✕</button>
+</div>
 <div id="dlPanel">
   <div class="dl-head">
     <span class="spin"></span>
@@ -338,6 +371,15 @@
   </div>
 </div>
 
+<div id="report" hidden>
+    <div class="report-head">
+      <span id="reportTitle">结果</span>
+      <button id="reportCopy" class="secondary">复制</button>
+      <button id="reportClose" class="secondary">✕ 关闭</button>
+    </div>
+    <pre id="reportBody"></pre>
+  </div>
+
 <script>
 (function () {
   const A = window.AstrBotPluginPage;
@@ -349,12 +391,93 @@
   let clearArmed = false;
   let clearTimer = null;
 
-  function show(text, isError) {
-    result.style.display = 'block';
-    result.textContent = text;
-    result.className = isError ? 'error' : '';
+  let toastTimer = null;
+
+  function hideToast() {
+    result.style.display = 'none';
+    if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
   }
 
+  function showToast(text, isError, durationMs) {
+    const body = document.getElementById('resultText');
+    result.className = isError ? 'error' : '';
+    body.textContent = text;
+    result.style.display = 'block';
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(hideToast, Number(durationMs) > 0 ? Number(durationMs) : 3500);
+  }
+
+  function hideReport() {
+    document.getElementById('report').hidden = true;
+  }
+
+  function showReport(text, isError) {
+    const box = document.getElementById('report');
+    box.hidden = false;
+    box.className = isError ? 'error' : '';
+    document.getElementById('reportTitle').textContent = isError ? '操作失败' : '结果';
+    document.getElementById('reportBody').textContent = text;
+    // 长报告不自动消失：用户要核对数字，关掉才算看完
+    try { box.scrollIntoView({ block: 'nearest' }); } catch (e) { /* 老浏览器忽略 */ }
+  }
+
+  // 分流：多行结果进内嵌报告区，单行动作反馈用 3.5 秒 toast（两者都可手动关闭）
+  function show(text, isError, durationMs) {
+    const body = String(text == null ? '' : text);
+    if (body.indexOf('\n') >= 0 || body.length > 120) {
+      hideToast();
+      showReport(body, !!isError);
+      return;
+    }
+    // 不在这里 hideReport()：报告区是给人核对的，无关短提示不该清掉它
+    showToast(body, !!isError, durationMs);
+  }
+
+  function bindToastAndReport() {
+    document.getElementById('resultClose').onclick = hideToast;
+    document.getElementById('reportClose').onclick = hideReport;
+    document.getElementById('reportCopy').onclick = async () => {
+      const body = document.getElementById('reportBody');
+      const text = body.textContent || '';
+      // http 面板（非安全上下文）没有 navigator.clipboard，必须有 execCommand 兜底
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          showToast('已复制到剪贴板', false);
+          return;
+        }
+        throw new Error('clipboard unavailable');
+      } catch (e) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        let ok = false;
+        try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+        ta.remove();
+        if (ok) { showToast('已复制到剪贴板', false); return; }
+        // 都失败：把文本留在可选中状态，别让用户无从下手
+        showToast('浏览器不允许自动复制，请在结果区手动选中', true, 6000);
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(body);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+        } catch (err) { /* 忽略 */ }
+      }
+    };
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { hideToast(); hideReport(); }
+    });
+    // 悬停时暂停自动消失，读完再走
+    const pause = () => { if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; } };
+    result.addEventListener('mouseenter', pause);
+    result.addEventListener('mousemove', pause);
+    result.addEventListener('mouseleave', () => { if (result.style.display === 'block') toastTimer = setTimeout(hideToast, 2000); });
+  }
   function fmtSize(bytes) {
     const n = Number(bytes) || 0;
     if (n >= 1024 * 1024 * 1024) return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
@@ -615,7 +738,7 @@
     if (prune) {
       prune.onclick = async () => {
         const done = await orphanAction('prune', { confirm: 'prune' }, '隔离区文件将永久删除（不可恢复），继续？');
-        if (done) show('已清空隔离区：' + (done.files || 0) + ' 个文件，释放 ' + (done.freed_mb || 0) + ' MB', !!(done.failed));
+        if (done) show('已清空隔离区：' + (done.files || 0) + ' 个文件，释放 ' + (done.freed_mb || 0) + ' MB', !!(done.failed), 8000);
       };
     }
   }
@@ -658,7 +781,7 @@
           delBtn.textContent = '删除';
           try {
             const r = await A.apiPost('backup/delete', { name: item.filename });
-            show((r && (r.message || r.deleted)) ? ('已删除 ' + item.filename) : '已删除备份文件');
+            show((r && (r.message || r.deleted)) ? ('已删除 ' + item.filename) : '已删除备份文件', false, 8000);
             refreshBackups();
           } catch (e) {
             show('删除备份失败：' + (e && e.message ? e.message : e), true);
@@ -717,7 +840,7 @@
       }
       if (st.state === 'failed') { show('备份失败：' + (st.error || '未知错误'), true); return; }
       if (st.state === 'done') {
-        show('备份完成：' + (st.filename || '') + '（' + fmtSize(st.size || 0) + '）');
+        show('备份完成：' + (st.filename || '') + '（' + fmtSize(st.size || 0) + '）', false, 8000);
         refreshBackups();
         return;
       }
@@ -756,6 +879,8 @@
 
   bindOrphanButtons();
 
+  bindToastAndReport();
+
   document.getElementById('btnScan').onclick = async () => {
     try {
       show('正在扫描...');
@@ -793,7 +918,7 @@
       btn.textContent = '去重（先干跑）';
       const r = await A.apiPost('maintenance/dedupe', { apply: true, confirm: 'dedupe' });
       const d = r || {};
-      show('去重完成：' + (d.done || 0) + ' 个文件归并，失败 ' + (d.failed || 0) + ' 个，回收约 ' + (d.reclaimed_mb || 0) + 'MB');
+      show('去重完成：' + (d.done || 0) + ' 个文件归并，失败 ' + (d.failed || 0) + ' 个，回收约 ' + (d.reclaimed_mb || 0) + 'MB', false, 8000);
     } catch (e) {
       show('去重失败：' + (e && e.message ? e.message : e), true);
     }
