@@ -824,17 +824,25 @@ class StickerPlugin(Star):
         """
         keyword = message_str[2:].strip()
         raw_keyword = keyword
-        keyword, _how = self._resolve_keyword(raw_keyword)
-        if not keyword:
-            yield event.plain_result('关键词 ' + raw_keyword + ' 不存在')
-            return
+        if raw_keyword:
+            # 只有显式带了关键词才解析：空参数是"全库按 MD5 删除"，不能当成未命中
+            keyword, _how = self._resolve_keyword(raw_keyword)
+            if not keyword:
+                yield event.plain_result('关键词 ' + raw_keyword + ' 不存在')
+                return
+        else:
+            keyword = ""
         if keyword and not self._is_valid_keyword(keyword):
             yield event.plain_result("关键词不合法（不能是 Windows 保留名，结尾也不能带点或空格）")
             return
 
         # 待扫描的关键词目录：限定关键词，或全部已索引关键词
         if keyword:
-            folders = [(keyword, self.data_dir / keyword)]
+            folders = [
+                (member, self.data_dir / member)
+                for member in self._group_members(keyword)
+                if (self.data_dir / member).is_dir()
+            ]
         else:
             folders = [
                 (k, self.data_dir / k)
