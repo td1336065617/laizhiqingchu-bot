@@ -98,3 +98,36 @@ def test_delete_unknown_keyword_still_reports(tmp_path):
     out = asyncio.run(_collect(bot._delete_by_md5(_Event("删图不存在"), "删图不存在", [_Img(ref)])))
 
     assert any("不存在" in m for m in out), out
+
+def test_delete_with_keyword_covers_pool_members(tmp_path):
+    """审计 audit-delete 一般 1：限定关键词删图必须覆盖图池成员目录（原来零覆盖）。"""
+    main, bot = _bot(tmp_path, {
+        "A": [("a1.jpg", b"same-bytes")],
+        "B": [("b1.jpg", b"same-bytes"), ("b2.jpg", b"other")],
+    })
+    asyncio.run(_collect(bot._handle_bind(_Event("绑定B到A"), "绑定B到A")))
+    assert sorted(bot._group_members("A")) == ["A", "B"]
+
+    ref = bot.data_dir / "A" / "a1.jpg"
+    out = asyncio.run(_collect(bot._delete_by_md5(_Event("删图A"), "删图A", [_Img(ref)])))
+
+    assert "已按 MD5 删除 2 张" in "\n".join(out), out
+    assert not (bot.data_dir / "A" / "a1.jpg").exists()
+    assert not (bot.data_dir / "B" / "b1.jpg").exists(), "池成员目录里的同内容图必须一起删"
+    assert (bot.data_dir / "B" / "b2.jpg").exists(), "不同内容的不能删"
+
+
+def test_delete_rejects_path_traversal_index_key(tmp_path):
+    """审计 audit-delete 一般 2：索引键带 ../ 时不得删到 data_dir 之外。"""
+    main, bot = _bot(tmp_path, {"克劳德": [("a.jpg", b"inside")]})
+    victim_dir = tmp_path / "outside"
+    victim_dir.mkdir()
+    victim = victim_dir / "evil.jpg"
+    victim.write_bytes(b"inside")          # 与库内图同 MD5
+    # 篡改索引，塞进一个越界键（模拟 index.json 被手改/损坏）
+    bot.index["../outside"] = ["evil.jpg"]
+
+    ref = bot.data_dir / "克劳德" / "a.jpg"
+    out = asyncio.run(_collect(bot._delete_by_md5(_Event("删图"), "删图", [_Img(ref)])))
+
+    assert victim.exists(), "绝不能删到数据目录之外：" + "\n".join(out)

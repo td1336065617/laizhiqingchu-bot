@@ -836,19 +836,31 @@ class StickerPlugin(Star):
             yield event.plain_result("关键词不合法（不能是 Windows 保留名，结尾也不能带点或空格）")
             return
 
-        # 待扫描的关键词目录：限定关键词，或全部已索引关键词
+        # 待扫描的关键词目录：限定关键词，或全部已索引关键词。
+        # 两侧都必须过滤索引键：索引文件被手改/损坏时，键里可能带 ../ 把删除
+        # 带到数据目录之外（审计 audit-delete 一般 2：1.12.1 修复后才可达）。
+        def _safe_members(names):
+            out = []
+            for name in names:
+                if not self._is_valid_keyword(name):
+                    logger.warning("索引里有非法关键词，已跳过：%r", name)
+                    continue
+                folder = self.data_dir / name
+                try:
+                    # 解析真实路径后再确认没跑出 data_dir
+                    if folder.resolve().parent != self.data_dir.resolve():
+                        logger.warning("关键词目录越界，已跳过：%r", name)
+                        continue
+                except OSError:
+                    continue
+                if folder.is_dir():
+                    out.append((name, folder))
+            return out
+
         if keyword:
-            folders = [
-                (member, self.data_dir / member)
-                for member in self._group_members(keyword)
-                if (self.data_dir / member).is_dir()
-            ]
+            folders = _safe_members(self._group_members(keyword))
         else:
-            folders = [
-                (k, self.data_dir / k)
-                for k in self.index
-                if (self.data_dir / k).is_dir()
-            ]
+            folders = _safe_members(list(self.index))
         if not folders:
             yield event.plain_result(
                 f"关键词 {keyword} 下不存在图片"
