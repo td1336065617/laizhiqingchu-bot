@@ -22,3 +22,6 @@ jobs:
         run: bash tools/run_without_astrbot.sh
       - name: 零耦合门禁（R-IND-02）
         run: python tools/check_no_cross_plugin_imports.py .
+      # 不在此处跑 check_pushed：CI 本身就在 push 之后触发，且 checkout 常为
+      # 浅克隆/分离 HEAD，只会产生假失败。该门禁的真正拦截点是本地发布流程
+      # （tools/release.sh 第 4 步）。

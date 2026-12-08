@@ -7,6 +7,26 @@
 
 ---
 
+## [1.12.3] - 2026-11-25
+
+> 审计：audit-pushgate · 可发布（首轮判需先修：分离 HEAD 假绿 P1 + tag 漏判 + git 缺失未兜住，均已修并补用例；两条关键变异回退即红）
+
+> 🔒 发布门禁修正：分离 HEAD 不再假绿，未推 tag 也会拦，并接入一键发布入口。
+
+### 🐛 修复（审计 audit-pushgate）
+- **分离 HEAD 假绿（P1）**：`rev-parse --abbrev-ref HEAD` 在 detached 状态返回字面量 `HEAD`，脚本据此拼成 `origin/HEAD`，拿**被 detach 的那个提交**去比远端——master 上还有未推提交也报「可以发布」。现在直接拒绝（退出码 2）并说明原因。
+- **未推 tag 漏判**：tag 提示原来只在「有未推提交」分支里，提交都推了、只差 tag 时静默放行。现在 tag 与提交分开判断，用 `ls-remote --tags` 比对差集。
+- **git 缺失未兜住**：找不到 git 可执行文件时抛 `FileNotFoundError`（退出码 1 + traceback），与「2 = 环境问题」的约定不符。已捕获。
+- 顺带移除 `--branch` 缺失时的 `"master"` 兜底：猜分支名本身就是假绿来源。
+
+### ✨ 新增
+- `tools/release.sh`：**一键发布入口**，用 `&&`/`set -e` 串联「单元测试 → 无 astrbot 环境 → 零耦合 → 已推送检查 → 打包」。门禁只有在"人记得才跑"时等于不存在，现在有了固定入口。
+- 门禁用例 3 → **7**：分离 HEAD、只差 tag、非 git 目录、没有 git、远端分支不存在（fail-open 回归）。
+
+### ⚙️ 说明
+- **CI 不跑 `check_pushed`**：CI 本身在 push 之后触发、checkout 常为浅克隆/分离 HEAD，只会假失败。真正拦截点是本地 `tools/release.sh` 第 4 步，`.github/workflows/ci.yml` 里已留注释说明原因。
+- 用例 265 → **269**；三门禁全绿。
+
 ## [1.12.2] - 2026-11-25
 
 > 审计：audit-admin2 · 可发布（新增门禁脚本 + 3 例用例，变异检验有效）
