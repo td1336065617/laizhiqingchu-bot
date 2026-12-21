@@ -147,3 +147,23 @@ def test_fallback_to_relative_data_when_astrbot_missing(monkeypatch):
     assert main._plugin_data_base() == Path("data")
     assert main._plugin_data_root() == Path("data") / "plugin_data" / "sticker_plugin"
     assert main._resolve_data_dir() == Path("data") / "plugin_data" / "sticker_plugin" / "stickers"
+
+
+def test_init_e2e_reads_migrated_config_and_index(rooted):
+    """端到端：旧配置/旧索引必须经 __init__ 的迁移后才能被读进来（不是源码顺序断言）。"""
+    main, base = rooted
+    _seed_legacy(base)
+
+    class _Ctx:
+        def __init__(self):
+            self.web_apis = []
+
+        def register_web_api(self, *args, **kwargs):
+            self.web_apis.append(args)
+
+    bot = main.StickerPlugin(_Ctx())
+    assert bot.data_dir == base / "plugin_data" / "sticker_plugin" / "stickers"
+    assert "猫" in bot.index and bot.index["猫"] == ["a.jpg"]
+    assert isinstance(bot.config, dict)
+    assert bot.config.get("admin_users") == []
+    assert not (base / "stickers").exists()
