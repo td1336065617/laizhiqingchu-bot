@@ -16,7 +16,7 @@ WebUI「表情包管理」页 ──► 管理员设置 · 立即备份（zip）
 ```
 
 - **平台**：`qq_official` / `qq_official_webhook` / `aiocqhttp`（AstrBot ≥ 4.13.0）｜ **作者**：td1336065617；版本号与更新内容见 [CHANGELOG.md](CHANGELOG.md)
-- **数据位置**：AstrBot 数据目录下的 `stickers/`，通常是 `data/stickers/`
+- **数据位置**：`data/plugin_data/sticker_plugin/`（AstrBot 插件数据目录；旧版的 `data/stickers/` 等会在启动时自动迁入）
 
 ---
 
@@ -153,21 +153,25 @@ https://github.com/td1336065617/laizhiqingchu-bot
 
 ## 数据与存储
 
-数据目录按 AstrBot 官方规范解析（`get_astrbot_data_path()`），最终为 AstrBot 数据目录下的 `stickers/`，即通常的 `data/stickers/`：
+所有数据都在 AstrBot 的**插件数据目录** `data/plugin_data/sticker_plugin/` 下（`get_astrbot_data_path()` + `plugin_data/<metadata.name>`），宿主备份/迁移会一并收走：
 
 ```text
-stickers/
-├── index.json               # {"关键词": ["文件名1.png", ...]}
-├── blocked_keywords.json    # 屏蔽关键词列表
-├── 关键词A/
-│   └── 1710000000000_1234.png
-└── 关键词B/
-
-sticker_backups/             # WebUI 备份产生的压缩包
-└── sticker_backup_20260813_150000_1234.zip
-sticker_menu_cache/          # 菜单图片缓存
-config/sticker_plugin_config.json   # 插件自管理配置（管理员列表 / 存储上限）
+data/plugin_data/sticker_plugin/
+├── stickers/
+│   ├── index.json           # {"关键词": ["文件名1.png", ...]}
+│   ├── blocked_keywords.json    # 屏蔽关键词列表
+│   ├── 关键词A/
+│   │   └── 1710000000000_1234.png
+│   └── 关键词B/
+├── sticker_backups/         # WebUI 备份产生的压缩包
+│   └── sticker_backup_20260813_150000_1234.zip
+├── sticker_menu_cache/      # 菜单图片缓存
+└── config/sticker_plugin_config.json   # 插件自管理配置（管理员列表 / 存储上限）
 ```
+
+**升级迁移**：1.12.x 及以前这些内容散在 `data/stickers/`、`data/sticker_backups/`、`data/sticker_menu_cache/`、`data/config/sticker_plugin_config.json`；启动时会自动搬进 `data/plugin_data/sticker_plugin/`（幂等，只搬一次）。
+
+**注意**：宿主「卸载并删除插件数据」按插件目录名（本仓库 `laizhiqingchu_bot`）清 `data/plugin_data/<目录名>`；本插件数据目录按 `metadata.name` 取 `sticker_plugin`——用过该功能后请确认 `data/plugin_data/sticker_plugin/` 是否还在，没删就手动清理。
 
 **备份**：WebUI 点「立即备份」即得标准 zip，内含 `index.json`、`blocked_keywords.json`、全部图片与 `manifest.json` 校验清单（关键词数、图片数与逐文件 MD5）。打包解包只用 Python 标准库 `zipfile`，不依赖第三方 SDK 或云服务。
 

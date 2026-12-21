@@ -7,6 +7,33 @@
 
 ---
 
+## [1.13.0] - 2026-12-21
+
+> 审计：audit-datadir · 可发布（首轮判需先修 1 项一般：跨盘迁移中途失败留下半满目标、下次启动 skip 永久缺文件 → 已改「临时名 + os.replace」落位并补 2 条用例，复核通过）
+
+### ⚙️ 变更
+- 持久化数据统一迁到 AstrBot 插件数据目录 `data/plugin_data/sticker_plugin/`（内部结构沿用原设计）：
+  - `data/stickers/` → `data/plugin_data/sticker_plugin/stickers/`
+  - `data/sticker_backups/` → `data/plugin_data/sticker_plugin/sticker_backups/`
+  - `data/sticker_menu_cache/` → `data/plugin_data/sticker_plugin/sticker_menu_cache/`
+  - `data/config/sticker_plugin_config.json` → `data/plugin_data/sticker_plugin/config/sticker_plugin_config.json`
+- 启动时自动迁移旧数据（幂等：源在、目标不在才搬；目标已存在时旧数据原样不动只记 warning；同盘 rename，跨盘先写临时名再 `os.replace`，中途失败不留半成品）。
+
+### 📝 说明
+- 宿主 `astrbot.core.backup` 的备份目录清单里有 `plugin_data`，没有 `data/stickers` 等三个目录——迁完后宿主备份/迁移才收得到表情包数据。
+- 宿主「卸载并删除插件数据」按插件目录名（本仓库 `laizhiqingchu_bot`）清 `plugin_data/<目录名>`，本插件数据目录按 `metadata.name` 叫 `sticker_plugin`；用该功能后需确认 `data/plugin_data/sticker_plugin/` 是否还在，没有就手动清理。
+
+### 测试
+- 新增 `tests/test_plugin_data_paths.py` 9 条：新路径解析、四处旧位置迁移、幂等、目标已存在不覆盖、无旧数据不建目录、`__init__` 调用顺序、跨盘中途失败不留目标、无 astrbot 回退。
+- 变异 5 条全红（数据目录退回 / 配置退回 / 迁移 no-op / `__init__` 不调 / 搬迁移回 `shutil.move`）。
+- 用例 271 → 280（新增 9 条；另 1.12.6 缺 CHANGELOG 段导致 2 条门禁用例失败，补齐后全绿）。
+
+## [1.12.6] - 2026-12-08
+
+> 审计：自测 · 可发布（仅 metadata 的 views 声明与版本号，无代码行为改动；发布当日漏写本段，1.13.0 补记）
+
+- 声明页面标题（views），避免 AstrBot 4.30+ 把「表情包管理」页显示成目录名 `manage`。
+
 ## [1.12.5] - 2026-11-25
 
 > 审计：audit-delete · 可发布（本次仅修正历史审计行的归属，无代码改动；被修正的两版结论见 1.12.3 / 1.12.4）

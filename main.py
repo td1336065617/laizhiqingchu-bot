@@ -14,12 +14,16 @@
 
 WebUI 后台：在 AstrBot 插件页面的“表情包管理”页中统一管理管理员、存储上限与备份恢复。
 
-数据存储：
-- data/stickers/index.json           关键词 -> 文件名列表索引
-- data/stickers/{关键词}/{文件名}     图片文件
+数据存储（AstrBot 插件数据目录 data/plugin_data/sticker_plugin/，宿主备份会一并收走）：
+- plugin_data/sticker_plugin/stickers/index.json        关键词 -> 文件名列表索引
+- plugin_data/sticker_plugin/stickers/{关键词}/{文件名}  图片文件
+- plugin_data/sticker_plugin/sticker_backups/           WebUI 备份压缩包
+- plugin_data/sticker_plugin/sticker_menu_cache/       菜单图片缓存
+- plugin_data/sticker_plugin/config/sticker_plugin_config.json  插件自管理配置
 """
 
 import asyncio
+import errno
 import hashlib
 import json
 import os
@@ -168,26 +172,107 @@ MENU_TEXT = "\n".join(
 )
 
 
-def _resolve_data_dir() -> Path:
-    """优先按官方规范解析 AstrBot 数据目录，最终落到 <数据目录>/stickers。"""
+def _plugin_data_base() -> Path:
+    """AstrBot 数据目录（get_astrbot_data_path），拿不到时回退 data。"""
     try:
         from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
-        base = Path(get_astrbot_data_path())
+        return Path(get_astrbot_data_path())
     except Exception:
-        base = Path("data")
-    return base / "stickers"
+        return Path("data")
+
+
+def _plugin_data_root() -> Path:
+    """宿主约定的插件数据根：<数据目录>/plugin_data/<插件名>。
+
+    与宿主 StarTools.get_data_dir() 同一口径（插件名取 metadata.name，即 PLUGIN_NAME）。
+    宿主的数据备份/迁移按 plugin_data 整个目录收走，散在 data/ 根下的目录不受管。
+    """
+    return _plugin_data_base() / "plugin_data" / PLUGIN_NAME
+
+
+def _resolve_data_dir() -> Path:
+    """数据目录：<数据目录>/plugin_data/<插件名>/stickers（内部结构沿用原设计）。"""
+    return _plugin_data_root() / "stickers"
 
 
 def _resolve_config_path() -> Path:
-    """插件自管理配置路径，与 AstrBot 原生插件配置位置一致。"""
-    try:
-        from astrbot.core.utils.astrbot_path import get_astrbot_data_path
+    """插件自管理配置：<数据目录>/plugin_data/<插件名>/config/sticker_plugin_config.json。"""
+    return _plugin_data_root() / "config" / "sticker_plugin_config.json"
 
-        base = Path(get_astrbot_data_path())
-    except Exception:
-        base = Path("data")
-    return base / "config" / "sticker_plugin_config.json"
+
+def _legacy_storage_paths() -> list:
+    """旧版（<= 1.12.x）散在 <数据目录>/ 根下的四处位置 → 新位置。"""
+    base = _plugin_data_base()
+    root = _plugin_data_root()
+    return [
+        (base / "stickers", root / "stickers"),
+        (base / "sticker_backups", root / "sticker_backups"),
+        (base / "sticker_menu_cache", root / "sticker_menu_cache"),
+        (
+            base / "config" / "sticker_plugin_config.json",
+            root / "config" / "sticker_plugin_config.json",
+        ),
+    ]
+
+
+def _move_path(src: Path, dst: Path) -> None:
+    """把 src 挪到 dst；失败时不留下半个 dst，源保持原样（下次启动可重试）。
+
+    同盘直接 os.rename（原子、瞬时）；跨盘先复制到目标目录下的临时名，
+    复制完整后 os.replace 落位，最后删源。任一步失败都会清掉临时名、
+    dst 不会出现——否则下次启动看到 dst.exists() 会走「已存在、跳过」分支，
+    半满的目标将永久缺文件（审计 audit-datadir 一般 1）。
+    """
+    try:
+        os.rename(src, dst)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    tmp = dst.with_name(f".{dst.name}.migrating.{os.getpid()}-{time.time_ns()}")
+    try:
+        if src.is_dir():
+            shutil.copytree(src, tmp)
+        else:
+            tmp.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except BaseException:
+        if tmp.is_dir():
+            shutil.rmtree(tmp, ignore_errors=True)
+        else:
+            tmp.unlink(missing_ok=True)
+        raise
+    if src.is_dir():
+        shutil.rmtree(src)
+    else:
+        src.unlink()
+
+
+def _migrate_legacy_storage() -> None:
+    """把旧位置的数据搬进 plugin_data/<插件名>/（幂等）。
+
+    只搬「源在、目标不在」的项；目标已存在则不动源，只记 warning。
+    搬迁走 _move_path：同盘 rename，跨盘「临时名 + os.replace」，
+    中途失败不会留下目标目录（下次启动仍会重试）。
+    """
+    for src, dst in _legacy_storage_paths():
+        try:
+            if not src.exists():
+                continue
+            if dst.exists():
+                logger.warning(
+                    "旧数据仍在 %s，但新位置 %s 已存在：跳过迁移（旧数据未动）",
+                    src,
+                    dst,
+                )
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            _move_path(src, dst)
+            logger.info("数据已迁移：%s -> %s", src, dst)
+        except Exception as exc:
+            logger.error("迁移旧数据失败：%s -> %s：%s", src, dst, exc)
 
 
 def _atomic_write_json(path: Path, payload) -> None:
@@ -213,7 +298,7 @@ def _atomic_write_json(path: Path, payload) -> None:
 
 
 class _PluginConfig(dict):
-    """无 _conf_schema.json 时插件自管理的配置对象，读写 data/config 下的配置文件。"""
+    """无 _conf_schema.json 时插件自管理的配置对象，读写 plugin_data/<插件名>/config 下的配置文件。"""
 
     def __init__(self, config_path: Path):
         super().__init__()
@@ -238,6 +323,9 @@ class _PluginConfig(dict):
 class StickerPlugin(Star):
     def __init__(self, context: Context, config: Optional[AstrBotConfig] = None):
         super().__init__(context)
+        # 旧版数据在 data/ 根下（data/stickers 等）；先搬到 plugin_data/sticker_plugin/
+        # 再解析路径，否则新位置读不到旧数据（幂等，搬过就跳过）。
+        _migrate_legacy_storage()
         # 插件不再提供 _conf_schema.json（与内置插件一致，后台集中在 WebUI 页面）；
         # AstrBot 此时不会传入 config，插件自行读写配置文件。
         self.config = config if isinstance(config, dict) else _PluginConfig(
